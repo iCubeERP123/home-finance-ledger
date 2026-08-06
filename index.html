@@ -283,12 +283,22 @@ footer{ text-align:center; padding:26px 16px 10px; color:var(--ink-soft); font-s
 .lock-card{ background:var(--card); border-radius:var(--radius); padding:30px 26px; max-width:340px; width:100%; text-align:center; box-shadow:var(--shadow-lift); }
 .lock-card .ic{ font-size:36px; }
 
+.load-overlay{ position:fixed; inset:0; background:var(--paper); z-index:500; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:14px; }
+.load-overlay .spin{ width:38px; height:38px; border-radius:50%; border:4px solid var(--line); border-top-color:var(--indigo); animation:spin 0.9s linear infinite; }
+@keyframes spin{ to{ transform:rotate(360deg); } }
+.load-overlay .msg{ font-family:var(--font-display); color:var(--indigo); font-weight:700; }
+
 @media print{
   .app-header, .tabs, .btn, .row-actions, .search-bar, .filter-chips, footer, .modal-backdrop{ display:none !important; }
 }
 </style>
 </head>
 <body>
+<div class="load-overlay" id="loadOverlay">
+  <div class="spin"></div>
+  <div class="msg" id="loadOverlayMsg">Loading your ledger… / உங்கள் கணக்கு ஏற்றப்படுகிறது…</div>
+</div>
+
 <div class="app">
 
   <!-- LOCK SCREEN (optional session passcode) -->
@@ -497,7 +507,7 @@ footer{ text-align:center; padding:26px 16px 10px; color:var(--ink-soft); font-s
 
       <div class="card">
         <h3 style="font-size:15px; margin-bottom:10px;" data-i18n="security">Security</h3>
-        <p class="lang-note" data-i18n="securityNote" style="margin-bottom:10px;">A simple passcode lock for this session only. Your data lives only in this browser tab and is not saved anywhere, so the lock resets whenever the page reloads — please use Backup below to keep your data safe.</p>
+        <p class="lang-note" data-i18n="securityNote" style="margin-bottom:10px;">A simple passcode lock for this session only. Your data now lives in your Supabase database and is shared by anyone with this app link — the lock resets whenever the page reloads.</p>
         <div class="form-grid">
           <div class="field-row"><label class="field" data-i18n="setPasscode">Set Passcode</label><input type="password" id="set-passcode" inputmode="numeric" placeholder="••••"></div>
         </div>
@@ -509,7 +519,7 @@ footer{ text-align:center; padding:26px 16px 10px; color:var(--ink-soft); font-s
 
       <div class="card">
         <h3 style="font-size:15px; margin-bottom:10px;" data-i18n="backupRestore">Backup &amp; Restore</h3>
-        <p class="lang-note" data-i18n="backupNote" style="margin-bottom:10px;">This app keeps your data only in memory while the tab is open — nothing is uploaded anywhere. Download a backup often, and restore it next time you open the app.</p>
+        <p class="lang-note" data-i18n="backupNote" style="margin-bottom:10px;">Your data is saved automatically to your Supabase database as you go. Use these buttons for an extra offline copy, or to bulk-load a JSON export.</p>
         <div class="settings-actions">
           <button class="btn sm" onclick="downloadBackup()">💾 <span data-i18n="downloadBackup">Download Backup</span></button>
           <button class="btn ghost sm" onclick="document.getElementById('importFileInput').click()">📂 <span data-i18n="restoreBackup">Restore Backup</span></button>
@@ -548,7 +558,7 @@ footer{ text-align:center; padding:26px 16px 10px; color:var(--ink-soft); font-s
     <div id="budgetModalBody"></div>
     <div class="actions">
       <button class="btn ghost" onclick="closeBudgetModal()" data-i18n="cancelBtn">Cancel</button>
-      <button class="btn" onclick="saveBudget()" data-i18n="save">Save</button>
+      <button class="btn" id="budgetModalSave" onclick="saveBudget()" data-i18n="save">Save</button>
     </div>
   </div>
 </div>
@@ -571,12 +581,75 @@ footer{ text-align:center; padding:26px 16px 10px; color:var(--ink-soft); font-s
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script>
+<script type="module">
 /* ==========================================================================
    HOME FINANCE LEDGER — app logic
-   All data lives in memory only (the `state` object below). Nothing is sent
-   anywhere. Use Settings → Backup to save a JSON file you can restore later.
+   Data is now stored in a Supabase (Postgres) database instead of only in
+   memory. Every add/edit/delete writes straight to the database, and the
+   app loads fresh data from the database on startup. See README notes at
+   the bottom of this file for the SQL used to create the tables.
    ========================================================================== */
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+/* ---------------------------- Supabase config ---------------------------- */
+const SUPABASE_URL = "https://drkjdltmgvirzbhblrnz.supabase.co";
+const SUPABASE_KEY = "sb_publishable_HZCGzZY4bqSjKZ9Z99G0jg_e5QWml-8";
+
+// Force every request straight to the network (no browser/proxy caching of
+// stale reads) so the screen is guaranteed to show the latest data right
+// after a save, without the user having to manually reload the page.
+// Also hard-cap every request to 20s: if the network hangs, the request
+// fails with a clear error instead of leaving a Save/Delete button stuck
+// spinning forever.
+function fetchWithTimeout(url, options={}){
+  const controller = new AbortController();
+  const timer = setTimeout(()=> controller.abort(), 20000);
+  console.log('[FETCH] →', options.method || 'GET', url);
+  return fetch(url, { ...options, cache: 'no-store', signal: controller.signal })
+    .then(res=>{ console.log('[FETCH] ←', res.status, url); return res; })
+    .catch(err=>{
+      console.error('[FETCH] ✕', url, err);
+      if(err.name === 'AbortError') throw new Error('Request timed out. Check your internet connection and try again.');
+      throw err;
+    })
+    .finally(()=> clearTimeout(timer));
+}
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  global: { fetch: fetchWithTimeout }
+});
+
+/* Map camelCase JS field names <-> snake_case DB column names, per table. */
+const FIELD_MAP = {
+  loans:   { interestPct:'interest_pct', startDate:'start_date', endDate:'end_date' },
+  budgets: { expectedIncome:'expected_income', expectedExpense:'expected_expense', expectedSavings:'expected_savings' },
+};
+const NUMERIC_FIELDS = {
+  income:   ['amount'],
+  expense:  ['amount'],
+  savings:  ['amount'],
+  loans:    ['amount','interestPct','emi','remaining'],
+  budgets:  ['expectedIncome','expectedExpense','expectedSavings'],
+};
+function toDbRow(tableKey, rec){
+  const map = FIELD_MAP[tableKey] || {};
+  const row = {};
+  for(const [k,v] of Object.entries(rec)){
+    if(v === undefined) continue;
+    row[map[k] || k] = v;
+  }
+  return row;
+}
+function fromDbRow(tableKey, row){
+  const map = FIELD_MAP[tableKey] || {};
+  const reverse = {};
+  for(const [k,v] of Object.entries(map)) reverse[v] = k;
+  const rec = {};
+  for(const [k,v] of Object.entries(row)){
+    rec[reverse[k] || k] = v;
+  }
+  (NUMERIC_FIELDS[tableKey]||[]).forEach(f=>{ if(rec[f]!=null) rec[f] = Number(rec[f]); });
+  return rec;
+}
 
 /* ---------------------------- Translations ---------------------------- */
 const T = {
@@ -607,14 +680,14 @@ const T = {
     expectedIncome:"Expected Income (₹)", expectedExpense:"Expected Expense (₹)", expectedSavings:"Expected Savings (₹)",
     month:"Month", actual:"Actual", expected:"Expected", statusSafe:"Safe", statusWarning:"Warning", statusOver:"Over Budget",
     languageTheme:"Language & Appearance", englishBtn:"English", tamilBtn:"தமிழ்", lightMode:"☀️ Light", darkMode:"🌙 Dark",
-    security:"Security", securityNote:"A simple passcode lock for this session only. Your data lives only in this browser tab and is not saved anywhere, so the lock resets whenever the page reloads — please use Backup below to keep your data safe.",
+    security:"Security", securityNote:"A simple passcode lock for this session only. Your data now lives in your Supabase database and is shared by anyone with this app link — the lock resets whenever the page reloads.",
     setPasscode:"Set Passcode", enableLock:"Enable Lock", disableLock:"Disable Lock",
-    backupRestore:"Backup & Restore", backupNote:"This app keeps your data only in memory while the tab is open — nothing is uploaded anywhere. Download a backup often, and restore it next time you open the app.",
+    backupRestore:"Backup & Restore", backupNote:"Your data is saved automatically to your Supabase database as you go. Use these buttons for an extra offline copy, or to bulk-load a JSON export.",
     downloadBackup:"Download Backup", restoreBackup:"Restore Backup", dangerZone:"Danger Zone", clearAll:"Clear All Data",
     footerText:"Made for families, in Tamil & English 🪔",
     lockTitle:"Enter Passcode", lockSub:"Session lock only — resets when the app reloads.", unlock:"Unlock", lockWrong:"Wrong passcode. Try again.",
-    confirmTitle:"Are you sure?", confirmYes:"Yes, Delete", confirmDeleteBody:"This entry will be permanently removed from this session.",
-    confirmClearBody:"This will erase ALL income, expense, savings, loan and budget data in this session. This cannot be undone. Consider downloading a backup first.",
+    confirmTitle:"Are you sure?", confirmYes:"Yes, Delete", confirmDeleteBody:"This entry will be permanently removed from the database.",
+    confirmClearBody:"This will permanently erase ALL income, expense, savings, loan and budget data in the database for everyone using this app. This cannot be undone. Consider downloading a backup first.",
     savedMsg:"Saved!", deletedMsg:"Deleted.", clearedMsg:"All data cleared.", backupDownloaded:"Backup downloaded.",
     backupRestored:"Backup restored.", backupError:"Could not read that backup file.", lockEnabled:"Passcode lock enabled.",
     lockDisabled:"Passcode lock disabled.", enterPasscode:"Enter a passcode first.",
@@ -623,6 +696,8 @@ const T = {
     notifSavingsGoal:"Savings goal reminder", notifSavingsGoalBody:"You're short of this month's savings goal so far",
     reportsSearch:"Search reports", noResults:"No matching entries", searchPH:"Search by category, notes or amount",
     fillRequired:"Please fill all required fields with valid values.",
+    loadError:"Could not load data from the database. Check your connection and reload.",
+    saveError:"Could not save. Please try again.", deleteError:"Could not delete. Please try again.",
   },
   ta: {
     appTitle:"வீட்டு நிதி கணக்கு", appTagline:"உங்கள் குடும்ப பணம், ஒரே புத்தகத்தில்",
@@ -651,14 +726,14 @@ const T = {
     expectedIncome:"எதிர்பார்க்கும் வருமானம் (₹)", expectedExpense:"எதிர்பார்க்கும் செலவு (₹)", expectedSavings:"எதிர்பார்க்கும் சேமிப்பு (₹)",
     month:"மாதம்", actual:"நடப்பு", expected:"எதிர்பார்ப்பு", statusSafe:"பாதுகாப்பு", statusWarning:"எச்சரிக்கை", statusOver:"பட்ஜெட் மீறல்",
     languageTheme:"மொழி & தோற்றம்", englishBtn:"English", tamilBtn:"தமிழ்", lightMode:"☀️ லைட்", darkMode:"🌙 டார்க்",
-    security:"பாதுகாப்பு", securityNote:"இது இந்த அமர்விற்கு மட்டுமான எளிய பாஸ்கோட் பூட்டு. உங்கள் தரவு இந்த பிரௌசர் டேபில் மட்டுமே உள்ளது, எங்கும் சேமிக்கப்படவில்லை — எனவே பக்கத்தை மீண்டும் ஏற்றும்போது பூட்டு மீட்டமைக்கப்படும். கீழே உள்ள Backup-ஐ பயன்படுத்தவும்.",
+    security:"பாதுகாப்பு", securityNote:"இது இந்த அமர்விற்கு மட்டுமான எளிய பாஸ்கோட் பூட்டு. உங்கள் தரவு இப்போது உங்கள் Supabase தரவுத்தளத்தில் சேமிக்கப்படுகிறது, இந்த ஆப் லிங்க் உள்ள அனைவருக்கும் பகிரப்படுகிறது — பக்கத்தை மீண்டும் ஏற்றும்போது பூட்டு மீட்டமைக்கப்படும்.",
     setPasscode:"பாஸ்கோட் அமை", enableLock:"பூட்டை இயக்கு", disableLock:"பூட்டை நிறுத்து",
-    backupRestore:"காப்பு & மீட்டமை", backupNote:"இந்த ஆப் உங்கள் தரவை டேப் திறந்திருக்கும் வரை மட்டுமே நினைவகத்தில் வைத்திருக்கும் — எதுவும் எங்கும் பதிவேற்றப்படாது. அடிக்கடி காப்பு பதிவிறக்கம் செய்யுங்கள்.",
+    backupRestore:"காப்பு & மீட்டமை", backupNote:"உங்கள் தரவு தானாகவே உங்கள் Supabase தரவுத்தளத்தில் சேமிக்கப்படுகிறது. கூடுதல் ஆஃப்லைன் நகல் அல்லது JSON மீட்டமைப்புக்கு இந்த பொத்தான்களைப் பயன்படுத்தவும்.",
     downloadBackup:"காப்பு பதிவிறக்கு", restoreBackup:"காப்பை மீட்டமை", dangerZone:"ஆபத்து மண்டலம்", clearAll:"அனைத்து தரவையும் அழி",
     footerText:"தமிழிலும் ஆங்கிலத்திலும், குடும்பங்களுக்காக 🪔",
     lockTitle:"பாஸ்கோட் உள்ளிடவும்", lockSub:"இது அமர்வு பூட்டு மட்டுமே — மீண்டும் ஏற்றும்போது மீட்டமையும்.", unlock:"திற", lockWrong:"தவறான பாஸ்கோட். மீண்டும் முயற்சிக்கவும்.",
-    confirmTitle:"நிச்சயமா?", confirmYes:"ஆம், நீக்கு", confirmDeleteBody:"இந்த பதிவு இந்த அமர்விலிருந்து நிரந்தரமாக நீக்கப்படும்.",
-    confirmClearBody:"இது இந்த அமர்வில் உள்ள அனைத்து வருமானம், செலவு, சேமிப்பு, கடன் மற்றும் பட்ஜெட் தரவையும் அழிக்கும். இதை மீட்க முடியாது. முதலில் காப்பு பதிவிறக்கம் செய்யவும்.",
+    confirmTitle:"நிச்சயமா?", confirmYes:"ஆம், நீக்கு", confirmDeleteBody:"இந்த பதிவு தரவுத்தளத்திலிருந்து நிரந்தரமாக நீக்கப்படும்.",
+    confirmClearBody:"இது இந்த ஆப்பைப் பயன்படுத்தும் அனைவருக்குமான அனைத்து வருமானம், செலவு, சேமிப்பு, கடன் மற்றும் பட்ஜெட் தரவையும் தரவுத்தளத்திலிருந்து நிரந்தரமாக அழிக்கும். இதை மீட்க முடியாது. முதலில் காப்பு பதிவிறக்கம் செய்யவும்.",
     savedMsg:"சேமிக்கப்பட்டது!", deletedMsg:"நீக்கப்பட்டது.", clearedMsg:"அனைத்து தரவும் அழிக்கப்பட்டது.", backupDownloaded:"காப்பு பதிவிறக்கப்பட்டது.",
     backupRestored:"காப்பு மீட்டமைக்கப்பட்டது.", backupError:"அந்த காப்பு கோப்பைப் படிக்க முடியவில்லை.", lockEnabled:"பாஸ்கோட் பூட்டு இயக்கப்பட்டது.",
     lockDisabled:"பாஸ்கோட் பூட்டு நிறுத்தப்பட்டது.", enterPasscode:"முதலில் ஒரு பாஸ்கோட் உள்ளிடவும்.",
@@ -667,6 +742,8 @@ const T = {
     notifSavingsGoal:"சேமிப்பு இலக்கு நினைவூட்டல்", notifSavingsGoalBody:"இந்த மாத சேமிப்பு இலக்கை இன்னும் அடையவில்லை",
     reportsSearch:"அறிக்கைகளில் தேடு", noResults:"பொருந்தும் பதிவுகள் இல்லை", searchPH:"வகை, குறிப்பு அல்லது தொகை மூலம் தேடு",
     fillRequired:"தேவையான அனைத்து புலங்களையும் சரியாக நிரப்பவும்.",
+    loadError:"தரவுத்தளத்திலிருந்து தரவை ஏற்ற முடியவில்லை. இணைப்பை சரிபார்த்து மீண்டும் ஏற்றவும்.",
+    saveError:"சேமிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.", deleteError:"நீக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
   }
 };
 
@@ -695,7 +772,7 @@ const LOAN_TYPES = [
 ];
 const RECURRING_BILL_CATS = ["EB Bill","Water Bill","Internet","Mobile Recharge"];
 
-/* ---------------------------- State (in-memory only) ---------------------------- */
+/* ---------------------------- State ---------------------------- */
 let lang = "ta";
 let theme = "light";
 let locked = false;
@@ -704,23 +781,6 @@ let passcode = null;
 const state = {
   income: [], expense: [], savings: [], loans: [], budgets: [],
 };
-let uidCounter = 1;
-function uid(){ return "id" + (uidCounter++) + "_" + Date.now().toString(36); }
-
-/* Seed a few friendly example entries so the app doesn't look empty on first run */
-(function seed(){
-  const today = new Date();
-  const iso = (d)=> d.toISOString().slice(0,10);
-  const thisMonth = (day)=> { const d=new Date(today.getFullYear(), today.getMonth(), day); return iso(d); };
-  state.income.push({id:uid(), date:thisMonth(1), category:"Salary", amount:35000, notes:""});
-  state.income.push({id:uid(), date:thisMonth(3), category:"Rental Income", amount:6000, notes:""});
-  state.expense.push({id:uid(), date:thisMonth(2), category:"House Rent", amount:9000, notes:""});
-  state.expense.push({id:uid(), date:thisMonth(4), category:"Food", amount:5200, notes:""});
-  state.expense.push({id:uid(), date:thisMonth(5), category:"EB Bill", amount:1400, notes:""});
-  state.savings.push({id:uid(), date:thisMonth(6), type:"Bank Savings", amount:4000, notes:""});
-  state.loans.push({id:uid(), name:"Home Loan - SBI", type:"Home Loan", amount:1200000, interestPct:8.5, emi:11500, startDate:iso(new Date(today.getFullYear()-1,3,1)), endDate:iso(new Date(today.getFullYear()+14,3,1)), remaining:1120000});
-  state.budgets.push({id:uid(), month: today.toISOString().slice(0,7), expectedIncome:40000, expectedExpense:28000, expectedSavings:8000});
-})();
 
 /* ---------------------------- Helpers ---------------------------- */
 function t(key){ return (T[lang] && T[lang][key]) || T.en[key] || key; }
@@ -791,6 +851,44 @@ function buildFilterChips(containerId, moduleKey, onchange){
   [...el.children].forEach(btn=>{
     btn.onclick = ()=>{ activeFilters[moduleKey]=btn.dataset.val; onchange(); };
   });
+}
+
+/* ---------------------------- Database load / save / delete ---------------------------- */
+async function loadAllData(){
+  const [inc, exp, sav, loans, budgets] = await Promise.all([
+    supabase.from('income').select('*').order('date', { ascending:false }),
+    supabase.from('expense').select('*').order('date', { ascending:false }),
+    supabase.from('savings').select('*').order('date', { ascending:false }),
+    supabase.from('loans').select('*').order('created_at', { ascending:true }),
+    supabase.from('budgets').select('*').order('month', { ascending:false }),
+  ]);
+  [inc, exp, sav, loans, budgets].forEach(r=>{ if(r.error) throw r.error; });
+  state.income  = inc.data.map(r=>fromDbRow('income', r));
+  state.expense = exp.data.map(r=>fromDbRow('expense', r));
+  state.savings = sav.data.map(r=>fromDbRow('savings', r));
+  state.loans   = loans.data.map(r=>fromDbRow('loans', r));
+  state.budgets = budgets.data.map(r=>fromDbRow('budgets', r));
+}
+
+async function dbInsert(tableKey, payload){
+  const row = toDbRow(tableKey, payload);
+  const { data, error } = await supabase.from(tableKey).insert(row).select().single();
+  if(error) throw error;
+  return fromDbRow(tableKey, data);
+}
+async function dbUpdate(tableKey, id, payload){
+  const row = toDbRow(tableKey, payload);
+  const { data, error } = await supabase.from(tableKey).update(row).eq('id', id).select().single();
+  if(error) throw error;
+  return fromDbRow(tableKey, data);
+}
+async function dbDelete(tableKey, id){
+  const { error } = await supabase.from(tableKey).delete().eq('id', id);
+  if(error) throw error;
+}
+async function dbDeleteAll(tableKey){
+  const { error } = await supabase.from(tableKey).delete().not('id','is', null);
+  if(error) throw error;
 }
 
 /* ---------------------------- Render: Income / Expense / Savings lists ---------------------------- */
@@ -933,8 +1031,12 @@ function openEntryModal(moduleKey, editId){
 }
 function closeEntryModal(){ document.getElementById('entryModalBackdrop').classList.remove('show'); }
 
-function saveEntry(){
+async function saveEntry(){
   const { moduleKey, editId } = entryModalState;
+  const saveBtn = document.getElementById('entryModalSave');
+  const originalLabel = saveBtn.textContent;
+
+  let payload, tableKey = moduleKey;
   if(moduleKey==='loans'){
     const name = document.getElementById('f-name').value.trim();
     const type = document.getElementById('f-type').value;
@@ -947,36 +1049,48 @@ function saveEntry(){
     if(!name || isNaN(amount) || amount<0 || isNaN(rate) || rate<0 || isNaN(remaining) || remaining<0){
       toast(t('fillRequired')); return;
     }
-    if(editId){
-      const rec = state.loans.find(r=>r.id===editId);
-      Object.assign(rec, {name,type,amount,interestPct:rate,emi,remaining,startDate,endDate});
-    } else {
-      state.loans.push({id:uid(), name, type, amount, interestPct:rate, emi, remaining, startDate, endDate});
-    }
-    renderLoans(); renderDashboardCharts();
+    payload = { name, type, amount, interestPct:rate, emi, remaining, startDate, endDate };
   } else {
     const date = document.getElementById('f-date').value;
     const cat = document.getElementById('f-cat').value;
     const amount = parseFloat(document.getElementById('f-amount').value);
     const notes = document.getElementById('f-notes').value.trim();
     if(!date || isNaN(amount) || amount<0){ toast(t('fillRequired')); return; }
-    const arr = MODULES[moduleKey].arr();
     const isSavings = moduleKey==='savings';
-    const payload = isSavings ? {date, type:cat, amount, notes} : {date, category:cat, amount, notes};
-    if(editId){
-      const rec = arr.find(r=>r.id===editId);
-      Object.assign(rec, payload);
-    } else {
-      arr.push({id:uid(), ...payload});
-    }
-    renderList(moduleKey);
-    if(moduleKey!=='income' && moduleKey!=='expense' && moduleKey!=='savings'){ /* no-op */ }
+    payload = isSavings ? {date, type:cat, amount, notes} : {date, category:cat, amount, notes};
   }
-  closeEntryModal();
-  toast(t('savedMsg'));
-  renderDashboard();
-  renderBudgets();
-  if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
+
+  saveBtn.disabled = true; saveBtn.textContent = '…';
+  try{
+    if(moduleKey==='loans'){
+      if(editId){
+        const updated = await dbUpdate('loans', editId, payload);
+        Object.assign(state.loans.find(r=>r.id===editId), updated);
+      } else {
+        state.loans.push(await dbInsert('loans', payload));
+      }
+      renderLoans(); renderDashboardCharts();
+    } else {
+      const arr = MODULES[moduleKey].arr();
+      if(editId){
+        const updated = await dbUpdate(tableKey, editId, payload);
+        Object.assign(arr.find(r=>r.id===editId), updated);
+      } else {
+        arr.push(await dbInsert(tableKey, payload));
+      }
+      renderList(moduleKey);
+    }
+    closeEntryModal();
+    toast(t('savedMsg'));
+    renderDashboard();
+    renderBudgets();
+    if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
+  } catch(err){
+    console.error(err);
+    toast(t('saveError') + (err?.message ? ' (' + err.message + ')' : ''));
+  } finally {
+    saveBtn.disabled = false; saveBtn.textContent = originalLabel;
+  }
 }
 
 /* ---------------------------- Delete / Confirm modal ---------------------------- */
@@ -985,23 +1099,32 @@ function openConfirmModal(bodyText, onConfirm){
   const btn = document.getElementById('confirmActionBtn');
   const newBtn = btn.cloneNode(true); btn.parentNode.replaceChild(newBtn, btn);
   newBtn.textContent = t('confirmYes');
-  newBtn.onclick = ()=>{ onConfirm(); closeConfirmModal(); };
+  newBtn.onclick = async ()=>{
+    newBtn.disabled = true;
+    try{ await onConfirm(); } finally { newBtn.disabled = false; closeConfirmModal(); }
+  };
   document.getElementById('confirmModalBackdrop').classList.add('show');
 }
 function closeConfirmModal(){ document.getElementById('confirmModalBackdrop').classList.remove('show'); }
 
 function askDeleteEntry(moduleKey, id){
-  openConfirmModal(t('confirmDeleteBody'), ()=>{
-    if(moduleKey==='loans'){ state.loans = state.loans.filter(r=>r.id!==id); renderLoans(); }
-    else {
-      if(moduleKey==='income') state.income = state.income.filter(r=>r.id!==id);
-      if(moduleKey==='expense') state.expense = state.expense.filter(r=>r.id!==id);
-      if(moduleKey==='savings') state.savings = state.savings.filter(r=>r.id!==id);
-      renderList(moduleKey);
+  openConfirmModal(t('confirmDeleteBody'), async ()=>{
+    try{
+      await dbDelete(moduleKey, id);
+      if(moduleKey==='loans'){ state.loans = state.loans.filter(r=>r.id!==id); renderLoans(); }
+      else {
+        if(moduleKey==='income') state.income = state.income.filter(r=>r.id!==id);
+        if(moduleKey==='expense') state.expense = state.expense.filter(r=>r.id!==id);
+        if(moduleKey==='savings') state.savings = state.savings.filter(r=>r.id!==id);
+        renderList(moduleKey);
+      }
+      toast(t('deletedMsg'));
+      renderDashboard(); renderBudgets();
+      if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
+    } catch(err){
+      console.error(err);
+      toast(t('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
     }
-    toast(t('deletedMsg'));
-    renderDashboard(); renderBudgets();
-    if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
   });
 }
 
@@ -1074,7 +1197,6 @@ function renderDashboardCharts(){
   const months = last6Months();
   const monthLabels = months.map(monthLabel);
 
-  // Income vs Expense (doughnut, totals)
   destroyChart('ie');
   const c1 = ctxOf('chartIncomeExpense');
   if(c1) charts.ie = new Chart(c1, { type:'doughnut', data:{
@@ -1082,14 +1204,12 @@ function renderDashboardCharts(){
     datasets:[{ data:[sumBy(state.income), sumBy(state.expense)], backgroundColor:[CHART_COLORS.teal, CHART_COLORS.red] }]
   }, options:{ plugins:{legend:{position:'bottom', labels:{color:getComputedStyle(document.body).getPropertyValue('--ink')}}}, maintainAspectRatio:false } });
 
-  // Monthly expenses (bar)
   destroyChart('me');
   const c2 = ctxOf('chartMonthlyExpense');
   const expByMonth = months.map(m=> sumBy(state.expense, e=>monthKey(e.date)===m));
   if(c2) charts.me = new Chart(c2, { type:'bar', data:{ labels:monthLabels, datasets:[{ label:t('statExpense'), data:expByMonth, backgroundColor:CHART_COLORS.red }] },
     options:{ plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
 
-  // Savings growth (line, cumulative)
   let running = 0;
   const savByMonth = months.map(m=>{ running += sumBy(state.savings, e=>monthKey(e.date)===m); return running; });
   ['chartSavingsGrowth','chartSavingsGrowth2'].forEach((id,idx)=>{
@@ -1099,13 +1219,11 @@ function renderDashboardCharts(){
       options:{ plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
   });
 
-  // Loan balance (bar per loan)
   destroyChart('lb');
   const c4 = ctxOf('chartLoanBalance');
   if(c4) charts.lb = new Chart(c4, { type:'bar', data:{ labels: state.loans.map(l=>l.name), datasets:[{ label:t('statLoan'), data: state.loans.map(l=>l.remaining), backgroundColor:CHART_COLORS.indigo }] },
     options:{ indexAxis:'y', plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
 
-  // Interest paid by month
   destroyChart('int');
   const c5 = ctxOf('chartInterest');
   const intByMonth = months.map(m=> sumBy(state.expense, e=>e.category==='Interest Payment' && monthKey(e.date)===m));
@@ -1154,7 +1272,7 @@ function calcPlanner(){
   const closureDate = new Date();
   closureDate.setMonth(closureDate.getMonth() + withExtra.months);
   const closureLabel = closureDate.toLocaleDateString(lang==='ta'?'ta-IN':'en-IN', {month:'long', year:'numeric'});
-  const progressPct = 0; // new loan, no payments made yet in this planner tool
+  const progressPct = 0;
 
   resultEl.innerHTML = `
     <div class="grid cols-3">
@@ -1225,25 +1343,47 @@ function openBudgetModal(editId){
   document.getElementById('budgetModalBackdrop').classList.add('show');
 }
 function closeBudgetModal(){ document.getElementById('budgetModalBackdrop').classList.remove('show'); }
-function saveBudget(){
+async function saveBudget(){
   const month = document.getElementById('b-month').value;
   const expectedIncome = parseFloat(document.getElementById('b-income').value)||0;
   const expectedExpense = parseFloat(document.getElementById('b-expense').value)||0;
   const expectedSavings = parseFloat(document.getElementById('b-savings').value)||0;
   if(!month){ toast(t('fillRequired')); return; }
-  if(editingBudgetId){
-    Object.assign(state.budgets.find(b=>b.id===editingBudgetId), {month,expectedIncome,expectedExpense,expectedSavings});
-  } else {
-    const existing = state.budgets.find(b=>b.month===month);
-    if(existing) Object.assign(existing, {expectedIncome,expectedExpense,expectedSavings});
-    else state.budgets.push({id:uid(), month, expectedIncome, expectedExpense, expectedSavings});
+  const saveBtn = document.getElementById('budgetModalSave');
+  const originalLabel = saveBtn.textContent;
+  saveBtn.disabled = true; saveBtn.textContent = '…';
+  try{
+    const payload = { month, expectedIncome, expectedExpense, expectedSavings };
+    if(editingBudgetId){
+      const updated = await dbUpdate('budgets', editingBudgetId, payload);
+      Object.assign(state.budgets.find(b=>b.id===editingBudgetId), updated);
+    } else {
+      const existing = state.budgets.find(b=>b.month===month);
+      if(existing){
+        const updated = await dbUpdate('budgets', existing.id, payload);
+        Object.assign(existing, updated);
+      } else {
+        state.budgets.push(await dbInsert('budgets', payload));
+      }
+    }
+    closeBudgetModal(); toast(t('savedMsg')); renderBudgets(); renderDashboard();
+  } catch(err){
+    console.error(err);
+    toast(t('saveError') + (err?.message ? ' (' + err.message + ')' : ''));
+  } finally {
+    saveBtn.disabled = false; saveBtn.textContent = originalLabel;
   }
-  closeBudgetModal(); toast(t('savedMsg')); renderBudgets(); renderDashboard();
 }
 function askDeleteBudget(id){
-  openConfirmModal(t('confirmDeleteBody'), ()=>{
-    state.budgets = state.budgets.filter(b=>b.id!==id);
-    renderBudgets(); toast(t('deletedMsg'));
+  openConfirmModal(t('confirmDeleteBody'), async ()=>{
+    try{
+      await dbDelete('budgets', id);
+      state.budgets = state.budgets.filter(b=>b.id!==id);
+      renderBudgets(); toast(t('deletedMsg'));
+    } catch(err){
+      console.error(err);
+      toast(t('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
+    }
   });
 }
 
@@ -1377,31 +1517,44 @@ function tryUnlock(){
 }
 
 function downloadBackup(){
-  const backup = { version:1, exportedAt:new Date().toISOString(), lang, theme, state };
+  const backup = { version:2, exportedAt:new Date().toISOString(), lang, theme, state };
   const blob = new Blob([JSON.stringify(backup, null, 2)], {type:'application/json'});
   downloadBlob(blob, `home-finance-backup-${todayISO()}.json`);
   toast(t('backupDownloaded'));
 }
-function restoreBackup(event){
+async function restoreBackup(event){
   const file = event.target.files[0];
   if(!file) return;
   const reader = new FileReader();
-  reader.onload = ()=>{
+  reader.onload = async ()=>{
     try{
       const data = JSON.parse(reader.result);
       if(!data.state) throw new Error("bad file");
-      state.income = data.state.income || [];
-      state.expense = data.state.expense || [];
-      state.savings = data.state.savings || [];
-      state.loans = data.state.loans || [];
-      state.budgets = data.state.budgets || [];
+      // Wipe existing DB rows, then bulk-insert the backup's rows (dropping any
+      // old client-generated ids so the database can assign fresh UUIDs).
+      const groups = [
+        ['income', data.state.income || []],
+        ['expense', data.state.expense || []],
+        ['savings', data.state.savings || []],
+        ['loans', data.state.loans || []],
+        ['budgets', data.state.budgets || []],
+      ];
+      for(const [tableKey] of groups){ await dbDeleteAll(tableKey); }
+      for(const [tableKey, rows] of groups){
+        for(const r of rows){
+          const { id, created_at, ...rest } = r;
+          await dbInsert(tableKey, rest);
+        }
+      }
       if(data.lang) lang = data.lang;
       if(data.theme) theme = data.theme;
       document.documentElement.setAttribute('data-theme', theme);
       applyTranslations();
+      await loadAllData();
       renderAll();
       toast(t('backupRestored'));
     } catch(err){
+      console.error(err);
       toast(t('backupError'));
     }
   };
@@ -1409,9 +1562,15 @@ function restoreBackup(event){
   event.target.value = '';
 }
 function confirmClearAll(){
-  openConfirmModal(t('confirmClearBody'), ()=>{
-    state.income = []; state.expense = []; state.savings = []; state.loans = []; state.budgets = [];
-    renderAll(); toast(t('clearedMsg'));
+  openConfirmModal(t('confirmClearBody'), async ()=>{
+    try{
+      await Promise.all(['income','expense','savings','loans','budgets'].map(dbDeleteAll));
+      state.income = []; state.expense = []; state.savings = []; state.loans = []; state.budgets = [];
+      renderAll(); toast(t('clearedMsg'));
+    } catch(err){
+      console.error(err);
+      toast(t('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
+    }
   });
 }
 
@@ -1436,10 +1595,39 @@ function renderAll(){
   renderBudgets();
   if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
 }
-applyTranslations();
-setTheme('light');
-renderAll();
 
+/* Expose functions used via inline onclick="" handlers — required because this
+   script now runs as an ES module, whose top-level scope is not global. */
+Object.assign(window, {
+  openEntryModal, closeEntryModal, saveEntry, askDeleteEntry,
+  openBudgetModal, closeBudgetModal, saveBudget, askDeleteBudget,
+  closeConfirmModal, calcPlanner, exportCSV, exportExcel, exportPDF,
+  setLang, setTheme, enableLock, disableLock,
+  downloadBackup, restoreBackup, confirmClearAll, renderList, renderReports,
+});
+
+async function init(){
+  applyTranslations();
+  setTheme('light');
+  const overlay = document.getElementById('loadOverlay');
+  const overlayMsg = document.getElementById('loadOverlayMsg');
+  try{
+    await loadAllData();
+    renderAll();
+    overlay.style.display = 'none';
+  } catch(err){
+    console.error(err);
+    overlayMsg.textContent = t('loadError');
+    overlayMsg.style.color = 'var(--ledger-red)';
+    const retryBtn = document.createElement('button');
+    retryBtn.className = 'btn sm';
+    retryBtn.style.marginTop = '6px';
+    retryBtn.textContent = lang==='ta' ? 'மீண்டும் முயற்சி' : 'Retry';
+    retryBtn.onclick = ()=> location.reload();
+    overlay.appendChild(retryBtn);
+  }
+}
+init();
 </script>
 </body>
 </html>
