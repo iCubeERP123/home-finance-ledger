@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#2B4570">
 <link rel="icon" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Finance Ledger">
@@ -790,7 +791,26 @@ const state = {
 };
 
 /* ---------------------------- Helpers ---------------------------- */
-function t(key){ return (T[lang] && T[lang][key]) || T.en[key] || key; }
+function t(key){
+  const ta = (T.ta && T.ta[key]!==undefined) ? T.ta[key] : key;
+  const en = (T.en && T.en[key]!==undefined) ? T.en[key] : key;
+  if(ta===en) return ta;
+  return lang==='ta' ? `${ta} <span class="lbl-sub">(${en})</span>` : `${en} <span class="lbl-sub">(${ta})</span>`;
+}
+function tText(key){
+  const ta = (T.ta && T.ta[key]!==undefined) ? T.ta[key] : key;
+  const en = (T.en && T.en[key]!==undefined) ? T.en[key] : key;
+  if(ta===en) return ta;
+  return lang==='ta' ? `${ta} (${en})` : `${en} (${ta})`;
+}
+function biRaw(ta, en){
+  if(ta===en) return ta;
+  return lang==='ta' ? `${ta} <span class="lbl-sub">(${en})</span>` : `${en} <span class="lbl-sub">(${ta})</span>`;
+}
+function biRawText(ta, en){
+  if(ta===en) return ta;
+  return lang==='ta' ? `${ta} (${en})` : `${en} (${ta})`;
+}
 function fmtINR(n){
   n = Number(n)||0;
   return n.toLocaleString('en-IN', {style:'currency', currency:'INR', maximumFractionDigits:0});
@@ -945,9 +965,9 @@ function renderModuleSummary(moduleKey, items){
   const count = items.length;
   const avg = count ? total/count : 0;
   el.innerHTML = `
-    <div class="stat-card"><div class="ic">Σ</div><div class="num">${fmtINR(total)}</div><div class="lbl">${lang==='ta'?'மொத்தம்':'Total'}</div></div>
-    <div class="stat-card"><div class="ic">#</div><div class="num">${count}</div><div class="lbl">${lang==='ta'?'பதிவுகள்':'Entries'}</div></div>
-    <div class="stat-card"><div class="ic">~</div><div class="num">${fmtINR(avg)}</div><div class="lbl">${lang==='ta'?'சராசரி':'Average'}</div></div>
+    <div class="stat-card"><div class="ic">Σ</div><div class="num">${fmtINR(total)}</div><div class="lbl">${biRaw('மொத்தம்','Total')}</div></div>
+    <div class="stat-card"><div class="ic">#</div><div class="num">${count}</div><div class="lbl">${biRaw('பதிவுகள்','Entries')}</div></div>
+    <div class="stat-card"><div class="ic">~</div><div class="num">${fmtINR(avg)}</div><div class="lbl">${biRaw('சராசரி','Average')}</div></div>
   `;
 }
 
@@ -961,12 +981,12 @@ function renderLoans(){
     listEl.innerHTML = loans.map(l=>`
       <div class="item-row" style="align-items:flex-start;">
         <div class="info">
-          <div class="name">${escapeHtml(l.name)} <span class="cat-pill">${catLabelShort(LOAN_TYPES,l.type)}</span></div>
+          <div class="name">${escapeHtml(l.name)} <span class="cat-pill">${catLabel(LOAN_TYPES,l.type)}</span></div>
           <div class="meta">${t('interestRate')}: ${l.interestPct}% · ${t('emi')}: ${fmtINR(l.emi)}<br>${l.startDate||''} → ${l.endDate||''}</div>
         </div>
         <div style="text-align:right;">
           <div class="amt expense">${fmtINR(l.remaining)}</div>
-          <div class="meta">${lang==='ta'?'மொத்தம்':'of'} ${fmtINR(l.amount)}</div>
+          <div class="meta">${biRaw('மொத்தம்','of')} ${fmtINR(l.amount)}</div>
         </div>
         <div class="row-actions">
           <button class="icon-btn" onclick="openEntryModal('loans','${l.id}')" title="${t('edit')}">✏️</button>
@@ -978,7 +998,7 @@ function renderLoans(){
   const totalOriginal = loans.reduce((s,l)=>s+(Number(l.amount)||0),0);
   const totalEmi = loans.reduce((s,l)=>s+(Number(l.emi)||0),0);
   document.getElementById('loans-summary').innerHTML = `
-    <div class="stat-card"><div class="ic">🏦</div><div class="num bad">${fmtINR(totalRemaining)}</div><div class="lbl">${lang==='ta'?'மீதமுள்ள கடன்':'Remaining Balance'}</div></div>
+    <div class="stat-card"><div class="ic">🏦</div><div class="num bad">${fmtINR(totalRemaining)}</div><div class="lbl">${biRaw('மீதமுள்ள கடன்','Remaining Balance')}</div></div>
     <div class="stat-card"><div class="ic">Σ</div><div class="num">${fmtINR(totalOriginal)}</div><div class="lbl">${lang==='ta'?'அசல் தொகை':'Original Amount'}</div></div>
     <div class="stat-card"><div class="ic">📆</div><div class="num">${fmtINR(totalEmi)}</div><div class="lbl">${lang==='ta'?'மாத EMI':'Monthly EMI'}</div></div>
   `;
@@ -1006,7 +1026,7 @@ function catOptionsHtml(cats, selected){
 function openEntryModal(moduleKey, editId){
   entryModalState = { moduleKey, editId: editId||null };
   const titleMap = { income:'addIncome', expense:'addExpense', savings:'addSavings', loans:'addLoan' };
-  document.getElementById('entryModalTitle').textContent = t(titleMap[moduleKey]);
+  document.getElementById('entryModalTitle').textContent = tText(titleMap[moduleKey]);
   const body = document.getElementById('entryModalBody');
 
   let record = null;
@@ -1057,7 +1077,7 @@ async function saveEntry(){
     const startDate = document.getElementById('f-start').value;
     const endDate = document.getElementById('f-end').value;
     if(!name || isNaN(amount) || amount<0 || isNaN(rate) || rate<0 || isNaN(remaining) || remaining<0){
-      toast(t('fillRequired')); return;
+      toast(tText('fillRequired')); return;
     }
     payload = { name, type, amount, interestPct:rate, emi, remaining, startDate, endDate };
   } else {
@@ -1068,7 +1088,7 @@ async function saveEntry(){
     const isSavings = moduleKey==='savings';
     // Savings allows negative amounts (a withdrawal taken back out as cash);
     // income/expense must stay non-negative.
-    if(!date || isNaN(amount) || (!isSavings && amount<0)){ toast(t('fillRequired')); return; }
+    if(!date || isNaN(amount) || (!isSavings && amount<0)){ toast(tText('fillRequired')); return; }
     payload = isSavings ? {date, type:cat, amount, notes} : {date, category:cat, amount, notes};
   }
 
@@ -1093,13 +1113,13 @@ async function saveEntry(){
       renderList(moduleKey);
     }
     closeEntryModal();
-    toast(t('savedMsg'));
+    toast(tText('savedMsg'));
     renderDashboard();
     renderBudgets();
     if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
   } catch(err){
     console.error(err);
-    toast(t('saveError') + (err?.message ? ' (' + err.message + ')' : ''));
+    toast(tText('saveError') + (err?.message ? ' (' + err.message + ')' : ''));
   } finally {
     saveBtn.disabled = false; saveBtn.textContent = originalLabel;
   }
@@ -1110,7 +1130,7 @@ function openConfirmModal(bodyText, onConfirm){
   document.getElementById('confirmBody').textContent = bodyText;
   const btn = document.getElementById('confirmActionBtn');
   const newBtn = btn.cloneNode(true); btn.parentNode.replaceChild(newBtn, btn);
-  newBtn.textContent = t('confirmYes');
+  newBtn.textContent = tText('confirmYes');
   newBtn.onclick = async ()=>{
     newBtn.disabled = true;
     try{ await onConfirm(); } finally { newBtn.disabled = false; closeConfirmModal(); }
@@ -1120,7 +1140,7 @@ function openConfirmModal(bodyText, onConfirm){
 function closeConfirmModal(){ document.getElementById('confirmModalBackdrop').classList.remove('show'); }
 
 function askDeleteEntry(moduleKey, id){
-  openConfirmModal(t('confirmDeleteBody'), async ()=>{
+  openConfirmModal(tText('confirmDeleteBody'), async ()=>{
     try{
       await dbDelete(moduleKey, id);
       if(moduleKey==='loans'){ state.loans = state.loans.filter(r=>r.id!==id); renderLoans(); }
@@ -1130,12 +1150,12 @@ function askDeleteEntry(moduleKey, id){
         if(moduleKey==='savings') state.savings = state.savings.filter(r=>r.id!==id);
         renderList(moduleKey);
       }
-      toast(t('deletedMsg'));
+      toast(tText('deletedMsg'));
       renderDashboard(); renderBudgets();
       if(document.getElementById('panel-reports').classList.contains('active')) renderReports();
     } catch(err){
       console.error(err);
-      toast(t('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
+      toast(tText('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
     }
   });
 }
@@ -1216,14 +1236,14 @@ function renderDashboardCharts(){
   destroyChart('ie');
   const c1 = ctxOf('chartIncomeExpense');
   if(c1) charts.ie = new Chart(c1, { type:'doughnut', data:{
-    labels:[t('statIncome'), t('statExpense')],
+    labels:[tText('statIncome'), tText('statExpense')],
     datasets:[{ data:[sumBy(state.income), sumBy(state.expense)], backgroundColor:[CHART_COLORS.teal, CHART_COLORS.red] }]
   }, options:{ plugins:{legend:{position:'bottom', labels:{color:getComputedStyle(document.body).getPropertyValue('--ink')}}}, maintainAspectRatio:false } });
 
   destroyChart('me');
   const c2 = ctxOf('chartMonthlyExpense');
   const expByMonth = months.map(m=> sumBy(state.expense, e=>monthKey(e.date)===m));
-  if(c2) charts.me = new Chart(c2, { type:'bar', data:{ labels:monthLabels, datasets:[{ label:t('statExpense'), data:expByMonth, backgroundColor:CHART_COLORS.red }] },
+  if(c2) charts.me = new Chart(c2, { type:'bar', data:{ labels:monthLabels, datasets:[{ label:tText('statExpense'), data:expByMonth, backgroundColor:CHART_COLORS.red }] },
     options:{ plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
 
   let running = 0;
@@ -1231,19 +1251,19 @@ function renderDashboardCharts(){
   ['chartSavingsGrowth','chartSavingsGrowth2'].forEach((id,idx)=>{
     destroyChart('sg'+idx);
     const c = ctxOf(id);
-    if(c) charts['sg'+idx] = new Chart(c, { type:'line', data:{ labels:monthLabels, datasets:[{ label:t('statSavings'), data:savByMonth, borderColor:CHART_COLORS.turmeric, backgroundColor:'rgba(217,154,27,0.2)', fill:true, tension:.3 }] },
+    if(c) charts['sg'+idx] = new Chart(c, { type:'line', data:{ labels:monthLabels, datasets:[{ label:tText('statSavings'), data:savByMonth, borderColor:CHART_COLORS.turmeric, backgroundColor:'rgba(217,154,27,0.2)', fill:true, tension:.3 }] },
       options:{ plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
   });
 
   destroyChart('lb');
   const c4 = ctxOf('chartLoanBalance');
-  if(c4) charts.lb = new Chart(c4, { type:'bar', data:{ labels: state.loans.map(l=>l.name), datasets:[{ label:t('statLoan'), data: state.loans.map(l=>l.remaining), backgroundColor:CHART_COLORS.indigo }] },
+  if(c4) charts.lb = new Chart(c4, { type:'bar', data:{ labels: state.loans.map(l=>l.name), datasets:[{ label:tText('statLoan'), data: state.loans.map(l=>l.remaining), backgroundColor:CHART_COLORS.indigo }] },
     options:{ indexAxis:'y', plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
 
   destroyChart('int');
   const c5 = ctxOf('chartInterest');
   const intByMonth = months.map(m=> sumBy(state.expense, e=>e.category==='Interest Payment' && monthKey(e.date)===m));
-  if(c5) charts.int = new Chart(c5, { type:'bar', data:{ labels:monthLabels, datasets:[{ label:t('interestPaid'), data:intByMonth, backgroundColor:CHART_COLORS.turmeric }] },
+  if(c5) charts.int = new Chart(c5, { type:'bar', data:{ labels:monthLabels, datasets:[{ label:tText('interestPaid'), data:intByMonth, backgroundColor:CHART_COLORS.turmeric }] },
     options:{ plugins:{legend:{display:false}}, maintainAspectRatio:false, scales:{ x:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}}, y:{ticks:{color:getComputedStyle(document.body).getPropertyValue('--ink-soft')}} } } });
 }
 
@@ -1298,11 +1318,11 @@ function calcPlanner(){
     </div>
     ${extra>0 ? `<div class="card"><div style="display:flex; justify-content:space-between; align-items:center;">
         <span style="font-weight:700; font-family:var(--font-display); color:var(--teal);">🎉 ${t('resultSaved')}</span>
-        <span class="num good" style="font-size:18px;">${monthsSaved} ${lang==='ta'?'மாதங்கள்':'months'}</span>
+        <span class="num good" style="font-size:18px;">${monthsSaved} ${biRaw('மாதங்கள்','months')}</span>
       </div></div>` : ''}
     <div class="card">
       <div style="display:flex; justify-content:space-between; font-size:12.5px; color:var(--ink-soft); margin-bottom:6px;">
-        <span>${lang==='ta'?'கடன் தொடக்கம்':'Loan start'}</span><span>${lang==='ta'?'கடன் தீர்வு':'Debt-free'}</span>
+        <span>${biRaw('கடன் தொடக்கம்','Loan start')}</span><span>${biRaw('கடன் தீர்வு','Debt-free')}</span>
       </div>
       <div class="progress-track"><div class="progress-fill" style="width:${progressPct}%;"></div></div>
     </div>
@@ -1364,7 +1384,7 @@ async function saveBudget(){
   const expectedIncome = parseFloat(document.getElementById('b-income').value)||0;
   const expectedExpense = parseFloat(document.getElementById('b-expense').value)||0;
   const expectedSavings = parseFloat(document.getElementById('b-savings').value)||0;
-  if(!month){ toast(t('fillRequired')); return; }
+  if(!month){ toast(tText('fillRequired')); return; }
   const saveBtn = document.getElementById('budgetModalSave');
   const originalLabel = saveBtn.textContent;
   saveBtn.disabled = true; saveBtn.textContent = '…';
@@ -1382,23 +1402,23 @@ async function saveBudget(){
         state.budgets.push(await dbInsert('budgets', payload));
       }
     }
-    closeBudgetModal(); toast(t('savedMsg')); renderBudgets(); renderDashboard();
+    closeBudgetModal(); toast(tText('savedMsg')); renderBudgets(); renderDashboard();
   } catch(err){
     console.error(err);
-    toast(t('saveError') + (err?.message ? ' (' + err.message + ')' : ''));
+    toast(tText('saveError') + (err?.message ? ' (' + err.message + ')' : ''));
   } finally {
     saveBtn.disabled = false; saveBtn.textContent = originalLabel;
   }
 }
 function askDeleteBudget(id){
-  openConfirmModal(t('confirmDeleteBody'), async ()=>{
+  openConfirmModal(tText('confirmDeleteBody'), async ()=>{
     try{
       await dbDelete('budgets', id);
       state.budgets = state.budgets.filter(b=>b.id!==id);
-      renderBudgets(); toast(t('deletedMsg'));
+      renderBudgets(); toast(tText('deletedMsg'));
     } catch(err){
       console.error(err);
-      toast(t('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
+      toast(tText('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
     }
   });
 }
@@ -1460,7 +1480,7 @@ function reportRows(){
 }
 function exportCSV(){
   const rows = reportRows();
-  if(rows.length===0){ toast(t('noResults')); return; }
+  if(rows.length===0){ toast(tText('noResults')); return; }
   const headers = Object.keys(rows[0]);
   const csv = [headers.join(",")].concat(rows.map(r=> headers.map(h=>`"${String(r[h]).replace(/"/g,'""')}"`).join(","))).join("\n");
   const blob = new Blob([csv], {type:'text/csv'});
@@ -1468,7 +1488,7 @@ function exportCSV(){
 }
 function exportExcel(){
   const rows = reportRows();
-  if(rows.length===0){ toast(t('noResults')); return; }
+  if(rows.length===0){ toast(tText('noResults')); return; }
   if(typeof XLSX === 'undefined'){ toast('Excel library unavailable'); return; }
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
@@ -1477,7 +1497,7 @@ function exportExcel(){
 }
 function exportPDF(){
   const rows = reportRows();
-  if(rows.length===0){ toast(t('noResults')); return; }
+  if(rows.length===0){ toast(tText('noResults')); return; }
   if(typeof window.jspdf === 'undefined'){ toast('PDF library unavailable'); return; }
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
@@ -1507,20 +1527,20 @@ function setTheme(th){ theme = th; document.documentElement.setAttribute('data-t
 function applyTranslations(){
   document.querySelectorAll('[data-i18n]').forEach(el=>{
     const key = el.getAttribute('data-i18n');
-    el.textContent = t(key);
+    el.innerHTML = t(key);
   });
   document.getElementById('langToggleLabel').textContent = lang==='ta' ? 'தமிழ்' : 'EN';
-  document.querySelectorAll('.search-input').forEach(el=> el.placeholder = t('searchPH'));
+  document.querySelectorAll('.search-input').forEach(el=> el.placeholder = tText('searchPH'));
 }
 document.getElementById('langToggle')?.addEventListener('click', ()=> setLang(lang==='ta'?'en':'ta'));
 document.getElementById('themeToggle')?.addEventListener('click', ()=> setTheme(theme==='light'?'dark':'light'));
 
 function enableLock(){
   const pc = document.getElementById('set-passcode').value.trim();
-  if(!pc){ toast(t('enterPasscode')); return; }
-  passcode = pc; locked = false; toast(t('lockEnabled'));
+  if(!pc){ toast(tText('enterPasscode')); return; }
+  passcode = pc; locked = false; toast(tText('lockEnabled'));
 }
-function disableLock(){ passcode = null; locked = false; toast(t('lockDisabled')); }
+function disableLock(){ passcode = null; locked = false; toast(tText('lockDisabled')); }
 document.getElementById('lockSubmit')?.addEventListener('click', tryUnlock);
 document.getElementById('lockInput')?.addEventListener('keydown', e=>{ if(e.key==='Enter') tryUnlock(); });
 function tryUnlock(){
@@ -1539,7 +1559,7 @@ function downloadBackup(){
   const backup = { version:2, exportedAt:new Date().toISOString(), lang, theme, state };
   const blob = new Blob([JSON.stringify(backup, null, 2)], {type:'application/json'});
   downloadBlob(blob, `home-finance-backup-${todayISO()}.json`);
-  toast(t('backupDownloaded'));
+  toast(tText('backupDownloaded'));
 }
 async function restoreBackup(event){
   const file = event.target.files[0];
@@ -1571,24 +1591,24 @@ async function restoreBackup(event){
       applyTranslations();
       await loadAllData();
       renderAll();
-      toast(t('backupRestored'));
+      toast(tText('backupRestored'));
     } catch(err){
       console.error(err);
-      toast(t('backupError'));
+      toast(tText('backupError'));
     }
   };
   reader.readAsText(file);
   event.target.value = '';
 }
 function confirmClearAll(){
-  openConfirmModal(t('confirmClearBody'), async ()=>{
+  openConfirmModal(tText('confirmClearBody'), async ()=>{
     try{
       await Promise.all(['income','expense','savings','loans','budgets'].map(dbDeleteAll));
       state.income = []; state.expense = []; state.savings = []; state.loans = []; state.budgets = [];
-      renderAll(); toast(t('clearedMsg'));
+      renderAll(); toast(tText('clearedMsg'));
     } catch(err){
       console.error(err);
-      toast(t('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
+      toast(tText('deleteError') + (err?.message ? ' (' + err.message + ')' : ''));
     }
   });
 }
@@ -1636,12 +1656,12 @@ async function init(){
     overlay.style.display = 'none';
   } catch(err){
     console.error(err);
-    overlayMsg.textContent = t('loadError');
+    overlayMsg.textContent = tText('loadError');
     overlayMsg.style.color = 'var(--ledger-red)';
     const retryBtn = document.createElement('button');
     retryBtn.className = 'btn sm';
     retryBtn.style.marginTop = '6px';
-    retryBtn.textContent = lang==='ta' ? 'மீண்டும் முயற்சி' : 'Retry';
+    retryBtn.textContent = biRawText('மீண்டும் முயற்சி','Retry');
     retryBtn.onclick = ()=> location.reload();
     overlay.appendChild(retryBtn);
   }
