@@ -770,7 +770,7 @@ const EXPENSE_CATS = [
 const SAVINGS_TYPES = [
   {en:"Bank Savings", ta:"வங்கி சேமிப்பு"}, {en:"Cash Savings", ta:"பண சேமிப்பு"}, {en:"Gold Savings", ta:"தங்க சேமிப்பு"},
   {en:"Chit Fund", ta:"சீட்டு நிதி"}, {en:"Fixed Deposit", ta:"நிலை வைப்பு (FD)"}, {en:"Recurring Deposit", ta:"தொடர் வைப்பு (RD)"},
-  {en:"SIP", ta:"SIP முதலீடு"}, {en:"Emergency Fund", ta:"அவசர நிதி"},
+  {en:"SIP", ta:"SIP முதலீடு"}, {en:"Emergency Fund", ta:"அவசர நிதி"}, {en:"Savings Withdrawal", ta:"சேமிப்பு எடுப்பு"},
 ];
 const LOAN_TYPES = [
   {en:"Personal Loan", ta:"தனிநபர் கடன்"}, {en:"Gold Loan (Jewellery Loan)", ta:"நகை கடன்"}, {en:"Home Loan", ta:"வீட்டுக் கடன்"},
@@ -918,12 +918,14 @@ function renderList(moduleKey){
   } else {
     listEl.innerHTML = items.map(e=>{
       const catName = e.category || e.type;
+      const amtIsNeg = Number(e.amount) < 0;
+      const amtClass = moduleKey==='savings' ? (amtIsNeg ? 'expense' : 'income') : mod.amtClass;
       return `<div class="item-row">
         <div class="info">
           <div class="name">${catLabel(mod.cats, catName)}</div>
           <div class="meta">${e.date}${e.notes?' · '+escapeHtml(e.notes):''}</div>
         </div>
-        <div class="amt ${mod.amtClass}">${fmtINR(e.amount)}</div>
+        <div class="amt ${amtClass}">${fmtINR(e.amount)}</div>
         <div class="row-actions">
           <button class="icon-btn" onclick="openEntryModal('${moduleKey}','${e.id}')" title="${t('edit')}">✏️</button>
           <button class="icon-btn danger" onclick="askDeleteEntry('${moduleKey}','${e.id}')" title="${t('delete')}">🗑️</button>
@@ -1027,11 +1029,12 @@ function openEntryModal(moduleKey, editId){
       </div>`;
   } else {
     const mod = MODULES[moduleKey];
-    const catFieldLabel = moduleKey==='savings' ? t('category') : t('category');
+    const isSavings = moduleKey==='savings';
+    const catFieldLabel = t('category');
     body.innerHTML = `
       <div class="field-row"><label class="field">${t('date')}</label><input type="date" id="f-date" value="${record?record.date:todayISO()}"></div>
       <div class="field-row"><label class="field">${catFieldLabel}</label><select id="f-cat">${catOptionsHtml(mod.cats, record?(record.category||record.type):mod.cats[0].en)}</select></div>
-      <div class="field-row"><label class="field">${t('amount')}</label><input type="number" id="f-amount" min="0" value="${record?record.amount:''}"></div>
+      <div class="field-row"><label class="field">${t('amount')}</label><input type="number" id="f-amount" ${isSavings?'':'min="0"'} value="${record?record.amount:''}">${isSavings?`<div class="lang-note">${lang==='ta'?'சேமிப்பிலிருந்து பணம் எடுத்தால் எதிர்மறை தொகை (உதா: -2000) உள்ளிடவும்.':'For a withdrawal from savings, enter a negative amount (e.g. -2000).'}</div>`:''}</div>
       <div class="field-row"><label class="field">${t('notes')}</label><textarea id="f-notes">${record?escapeHtml(record.notes||''):''}</textarea></div>`;
   }
   document.getElementById('entryModalBackdrop').classList.add('show');
@@ -1062,8 +1065,10 @@ async function saveEntry(){
     const cat = document.getElementById('f-cat').value;
     const amount = parseFloat(document.getElementById('f-amount').value);
     const notes = document.getElementById('f-notes').value.trim();
-    if(!date || isNaN(amount) || amount<0){ toast(t('fillRequired')); return; }
     const isSavings = moduleKey==='savings';
+    // Savings allows negative amounts (a withdrawal taken back out as cash);
+    // income/expense must stay non-negative.
+    if(!date || isNaN(amount) || (!isSavings && amount<0)){ toast(t('fillRequired')); return; }
     payload = isSavings ? {date, type:cat, amount, notes} : {date, category:cat, amount, notes};
   }
 
@@ -1143,7 +1148,11 @@ function renderDashboard(){
   const totalLoan = state.loans.reduce((s,l)=>s+(Number(l.remaining)||0),0);
   const monthIncome = sumBy(state.income, e=>isThisMonth(e.date));
   const monthExpense = sumBy(state.expense, e=>isThisMonth(e.date));
-  const monthBalance = monthIncome - monthExpense;
+  // Money moved into savings this month is no longer "in hand", so it comes
+  // out of the month balance too (a savings withdrawal, entered as a
+  // negative savings amount, adds cash back in automatically).
+  const monthSavings = sumBy(state.savings, e=>isThisMonth(e.date));
+  const monthBalance = monthIncome - monthExpense - monthSavings;
   const savingsPct = totalIncome>0 ? (totalSavings/totalIncome*100) : 0;
 
   document.getElementById('dashDateLabel').textContent = new Date().toLocaleDateString(lang==='ta'?'ta-IN':'en-IN', {month:'long', year:'numeric'});
@@ -1419,14 +1428,17 @@ function renderReports(){
   if(items.length===0){
     listEl.innerHTML = `<div class="empty-state"><span class="ic">📊</span><div class="en">${t('noResults')}</div></div>`;
   } else {
-    listEl.innerHTML = items.map(e=>`
-      <div class="item-row">
+    listEl.innerHTML = items.map(e=>{
+      const amtIsNeg = Number(e.amount) < 0;
+      const amtClass = e.kind==='savings' ? (amtIsNeg?'expense':'income') : kindClass[e.kind];
+      return `<div class="item-row">
         <div class="info">
           <div class="name">${catLabel(e.catList, e.label)} <span class="cat-pill">${kindLabel[e.kind]}</span></div>
           <div class="meta">${e.date}${e.notes?' · '+escapeHtml(e.notes):''}</div>
         </div>
-        <div class="amt ${kindClass[e.kind]}">${fmtINR(e.amount)}</div>
-      </div>`).join('');
+        <div class="amt ${amtClass}">${fmtINR(e.amount)}</div>
+      </div>`;
+    }).join('');
   }
   const inc = sumBy(items.filter(e=>e.kind==='income'));
   const exp = sumBy(items.filter(e=>e.kind==='expense'));
